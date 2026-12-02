@@ -6,47 +6,27 @@ import color_conversions.data as data_files
 
 
 ### NCS
+_NEXT_HUE = {"Y": "R", "R": "B", "B": "G", "G": "Y"}
+
+
 def ncs_to_rgb(ncs: str):
     """
-    Convert an NCS color code to an RGB dictionary with keys 'r', 'g', and 'b'.
+    Convert an NCS code to an approximate RGB dict {'r', 'g', 'b'} (0-255 ints).
 
-    Parameters
-    ----------
-    ncs : str
-        The NCS color code to convert.
-
-    Returns
-    -------
-    dict
-        A dictionary with keys 'r', 'g', and 'b' representing the RGB values of the color.
-        If the NCS color code is invalid, returns False.
-
-    Notes
-    -----
-    The NCS color code should be in the format 'NCS XX-[N|Y|R|G|B]XX[Y|R|G|B]',
-    where XX is a 2-digit number representing the black value and XXXX is a 4-digit
-    number representing the chroma value. The optional [Y|R|G|B]XX[Y|R|G|B] part
-    represents the black color and percentage, and is optional.
-    The RGB values are normalized to the range 0-255.
-    The function uses mathematical approximations to estimate RGB values.
-
+    Accepts e.g. 'NCS S 0580-Y10R', 'S0580-Y10R', '0580-Y10R', '9000-N'.
+    Returns False if the code is invalid.
     """
-    ncs = ncs.strip().upper().replace("(", "").replace(")", "")
-    ncs = re.sub(r"\s+", " ", ncs.replace("NCS", "NCS "))
-
-    if "NCS" not in ncs:
-        ncs = "NCS " + ncs
-
-    match = re.match(r"^(?:NCS|NCS\sS)\s(\d{2})(\d{2})-(N|[A-Z])(\d{2})?([A-Z])?$", ncs)
+    ncs = re.sub(r"[\s()]", "", ncs.upper()).removeprefix("NCS").removeprefix("S")
+    match = re.fullmatch(r"(\d{2})(\d{2})-(?:N|([YRBG])(?:(\d{2})([YRBG]))?)", ncs)
     if not match:
         return False
 
     black = int(match[1])
     chroma = int(match[2])
-    bc = match[3]
+    bc = match[3] or "N"
     percent = int(match[4]) if match[4] else 0
 
-    if bc not in "NYRBG":
+    if match[5] and match[5] != _NEXT_HUE[bc]:  # e.g. Y10B is not a valid hue
         return False
 
     if bc != "N":
@@ -119,304 +99,70 @@ def ncs_to_rgb(ncs: str):
     return {"r": r, "g": g, "b": b}
 
 
-### RAL
-def load_ral_colors():
-    """
-    Load RAL colors from a CSV file into a dictionary.
-
-    This function reads the RAL color codes and their corresponding RGB values from a CSV file,
-    normalizes the RGB values to a range of 0-1, and stores them in a dictionary.
-
-    Returns
-    -------
-    dict
-        A dictionary where the keys are RAL color codes (e.g., "RAL 1000") and the values are
-        tuples containing the normalized RGB values.
-
-    Notes
-    -----
-    The function expects the CSV file to have a header and to use semicolons as delimiters.
-    RGB values are converted to a range of 0-1 for easier use in graphics and rendering.
-
-    """
-    ral_dict = {}
-    with resources.files(data_files).joinpath("ral_rgb.csv").open("r", encoding="utf-8") as file:
+def _load(filename):
+    """Read '<code>; R-G-B; description' rows into {code: (r, g, b)} normalized to 0-1."""
+    with resources.files(data_files).joinpath(filename).open(encoding="utf-8") as file:
         reader = csv.reader(file, delimiter=";")
         next(reader)  # Skip header
-        for row in reader:
-            ral_code = row[0].strip()  # Keep "RAL 1000" format
-            rgb_values = tuple(
-                int(v) / 255 for v in row[1].split("-")
-            )  # Convert to range 0-1
-            ral_dict[ral_code] = rgb_values
-    return ral_dict
+        return {row[0].strip(): tuple(int(v) / 255 for v in row[1].split("-")) for row in reader}
+
+
+def _lookup(code, colors):
+    """Return (r, g, b) in 0-1 for code, or (None, None, None) if unknown."""
+    return colors.get(code.strip().upper(), (None, None, None))
+
+
+### RAL
+def load_ral_colors():
+    """Load {'RAL 1000': (r, g, b), ...} with RGB in 0-1."""
+    return _load("ral_rgb.csv")
 
 
 def ral_to_rgb(ral_code, ral_dict):
-    """
-    Convert RAL code to normalized RGB values (0-1 range).
-
-    This function looks up the given RAL color code in the provided RAL dictionary and returns
-    the corresponding normalized RGB values. If the RAL code is not found (None, None, None).
-
-    Parameters
-    ----------
-    ral_code : str
-        The RAL color code (e.g., "RAL 1000").
-
-    ral_dict : dict
-        The dictionary containing RAL codes as keys and normalized RGB values as values.
-
-    Returns
-    -------
-    tuple
-        A tuple containing the normalized RGB values (R, G, B) in the range 0-1. If the RAL
-        code is not found, it returns (None, None, None).
-
-    Notes
-    -----
-    The RAL code is normalized to ensure consistency with the dictionary, and the prefix "RAL "
-    is added if not present in the input.
-
-    """
-    ral_code = ral_code.strip().upper()
-    if not ral_code.startswith("RAL "):
-        ral_code = f"RAL {ral_code}"  # Add prefix if missing
-
-    return ral_dict.get(ral_code, (None, None, None))  # Ensure unpacking works
+    """'RAL 1000', 'RAL1000' or '1000' -> (r, g, b) in 0-1, or (None, None, None)."""
+    code = ral_code.strip().upper().removeprefix("RAL").strip()
+    return _lookup(f"RAL {code}", ral_dict)
 
 
-### ProfelColor
+### Profel
 def load_profel_colors():
-    """
-    Load Profel color codes from a CSV file into a dictionary.
-
-    This function reads the Profel color codes and their corresponding RGB values from a CSV file,
-    normalizes the RGB values to a range of 0-1, and stores them in a dictionary.
-
-    Returns
-    -------
-    dict
-        A dictionary where the keys are Profel color codes and the values are tuples containing
-        the normalized RGB values.
-
-    Notes
-    -----
-    The function expects the CSV file to have a header and to use semicolons as delimiters.
-    RGB values are converted to a range of 0-1 for easier use in graphics and rendering.
-
-    """
-    profel_dict = {}
-    with resources.files(data_files).joinpath("profel_rgb.csv").open("r", encoding="utf-8") as file:
-        reader = csv.reader(file, delimiter=";")
-        next(reader)  # Skip header
-        for row in reader:
-            profel_code = row[0].strip()  # Keep original profile code format
-            rgb_values = tuple(
-                int(v) / 255 for v in row[1].split("-")
-            )  # Normalize RGB (0-1)
-            profel_dict[profel_code] = rgb_values
-    return profel_dict
+    """Load {'P692RM': (r, g, b), ...} with RGB in 0-1."""
+    return _load("profel_rgb.csv")
 
 
 def profel_to_rgb(profel_code, profel_dict):
-    """
-    Convert Profile color code to normalized RGB values (0-1 range).
-
-    This function looks up the given Profel color code in the provided Profel dictionary and returns
-    the corresponding normalized RGB values. If the Profel code is not found (None, None, None).
-
-    Parameters
-    ----------
-    profel_code : str
-        The Profel color code.
-    profel_dict : dict
-        The dictionary containing Profel color codes as keys and normalized RGB values as values.
-
-    Returns
-    -------
-    tuple
-        A tuple containing the normalized RGB values (R, G, B) in the range 0-1. If the Profel code
-        is not found, it returns (None, None, None).
-
-    Notes
-    -----
-    The Profel code is normalized to ensure consistency with the dictionary.
-
-    """
-    profel_code = profel_code.strip().upper()  # Normalize input
-    return profel_dict.get(profel_code, (None, None, None))  # Return RGB or None
+    """Profel code -> (r, g, b) in 0-1, or (None, None, None)."""
+    return _lookup(profel_code, profel_dict)
 
 
 ### DB (Deutsche Bahn)
 def load_db_colors():
-    """
-    Load DB (Deutsche Bahn) color codes from a CSV file into a dictionary.
-
-    This function reads the DB color codes and their corresponding RGB values from a CSV file,
-    normalizes the RGB values to a range of 0-1, and stores them in a dictionary.
-
-    Returns
-    -------
-    dict
-        A dictionary where the keys are DB color codes (e.g., "DB703") and the values are
-        tuples containing the normalized RGB values.
-
-    Notes
-    -----
-    The function expects the CSV file to have a header and to use semicolons as delimiters.
-    RGB values are converted to a range of 0-1 for easier use in graphics and rendering.
-
-    """
-    db_dict = {}
-    with resources.files(data_files).joinpath("db_rgb.csv").open("r", encoding="utf-8") as file:
-        reader = csv.reader(file, delimiter=";")
-        next(reader)  # Skip header
-        for row in reader:
-            db_code = row[0].strip()  # Keep format like "DB701"
-            rgb_values = tuple(
-                int(v) / 255 for v in row[1].split("-")
-            )  # Convert to range 0-1
-            db_dict[db_code] = rgb_values
-    return db_dict
+    """Load {'DB701': (r, g, b), ...} with RGB in 0-1."""
+    return _load("db_rgb.csv")
 
 
 def db_to_rgb(db_code, db_dict):
-    """
-    Convert DB color code to normalized RGB values (0-1 range).
-
-    This function looks up the given DB color code in the provided dictionary and returns
-    the corresponding normalized RGB values. If the code is not found, returns (None, None, None).
-
-    Parameters
-    ----------
-    db_code : str
-        The DB color code (e.g., "DB701").
-    db_dict : dict
-        The dictionary containing DB codes as keys and normalized RGB values as values.
-
-    Returns
-    -------
-    tuple
-        A tuple containing the normalized RGB values (R, G, B) in the range 0-1. If the
-        code is not found, it returns (None, None, None).
-
-    """
-    db_code = db_code.strip().upper()
-    return db_dict.get(db_code, (None, None, None))
+    """DB code -> (r, g, b) in 0-1, or (None, None, None)."""
+    return _lookup(db_code, db_dict)
 
 
 ### BS (British Standard)
 def load_bs_colors():
-    """
-    Load British Standard (BS) color codes from a CSV file into a dictionary.
-
-    This function reads the BS color codes and their corresponding RGB values from a CSV file,
-    normalizes the RGB values to a range of 0-1, and stores them in a dictionary.
-
-    Returns
-    -------
-    dict
-        A dictionary where the keys are BS color codes (e.g., "BS18B25") and the values are
-        tuples containing the normalized RGB values.
-
-    Notes
-    -----
-    The function expects the CSV file to have a header and to use semicolons as delimiters.
-    RGB values are converted to a range of 0-1 for easier use in graphics and rendering.
-
-    """
-    bs_dict = {}
-    with resources.files(data_files).joinpath("bs_rgb.csv").open("r", encoding="utf-8") as file:
-        reader = csv.reader(file, delimiter=";")
-        next(reader)  # Skip header
-        for row in reader:
-            bs_code = row[0].strip()  # Keep format like "BS18B25"
-            rgb_values = tuple(
-                int(v) / 255 for v in row[1].split("-")
-            )  # Convert to range 0-1
-            bs_dict[bs_code] = rgb_values
-    return bs_dict
+    """Load {'BS18B25': (r, g, b), ...} with RGB in 0-1."""
+    return _load("bs_rgb.csv")
 
 
 def bs_to_rgb(bs_code, bs_dict):
-    """
-    Convert British Standard (BS) code to normalized RGB values (0-1 range).
-
-    This function looks up the given BS color code in the provided dictionary and returns
-    the corresponding normalized RGB values.
-
-    Parameters
-    ----------
-    bs_code : str
-        The BS color code (e.g., "BS18B25").
-    bs_dict : dict
-        The dictionary containing BS codes as keys and normalized RGB values as values.
-
-    Returns
-    -------
-    tuple
-        A tuple containing the normalized RGB values (R, G, B) in the range 0-1. If the
-        code is not found, it returns (None, None, None).
-
-    """
-    bs_code = bs_code.strip().upper()
-    return bs_dict.get(bs_code, (None, None, None))
+    """BS code -> (r, g, b) in 0-1, or (None, None, None)."""
+    return _lookup(bs_code, bs_dict)
 
 
 ### Granit
 def load_granit_colors():
-    """
-    Load Granit color codes from a CSV file into a dictionary.
-
-    This function reads the Granit color codes and their corresponding RGB values from a CSV file,
-    normalizes the RGB values to a range of 0-1, and stores them in a dictionary.
-
-    Returns
-    -------
-    dict
-        A dictionary where the keys are Granit color codes (e.g., "G01") and the values are
-        tuples containing the normalized RGB values.
-
-    Notes
-    -----
-    The function expects the CSV file to have a header and to use semicolons as delimiters.
-    RGB values are converted to a range of 0-1 for easier use in graphics and rendering.
-
-    """
-    granit_dict = {}
-    with resources.files(data_files).joinpath("granit_rgb.csv").open("r", encoding="utf-8") as file:
-        reader = csv.reader(file, delimiter=";")
-        next(reader)  # Skip header
-        for row in reader:
-            granit_code = row[0].strip()  # Keep format like "G01"
-            rgb_values = tuple(
-                int(v) / 255 for v in row[1].split("-")
-            )  # Convert to range 0-1
-            granit_dict[granit_code] = rgb_values
-    return granit_dict
+    """Load {'G01': (r, g, b), ...} with RGB in 0-1."""
+    return _load("granit_rgb.csv")
 
 
 def granit_to_rgb(granit_code, granit_dict):
-    """
-    Convert Granit color code to normalized RGB values (0-1 range).
-
-    This function looks up the given Granit color code in the provided dictionary and returns
-    the corresponding normalized RGB values.
-
-    Parameters
-    ----------
-    granit_code : str
-        The Granit color code (e.g., "G01").
-    granit_dict : dict
-        The dictionary containing Granit codes as keys and normalized RGB values as values.
-
-    Returns
-    -------
-    tuple
-        A tuple containing the normalized RGB values (R, G, B) in the range 0-1. If the
-        code is not found, it returns (None, None, None).
-
-    """
-    granit_code = granit_code.strip().upper()
-    return granit_dict.get(granit_code, (None, None, None))
+    """Granit code -> (r, g, b) in 0-1, or (None, None, None)."""
+    return _lookup(granit_code, granit_dict)
